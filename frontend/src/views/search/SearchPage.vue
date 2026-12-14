@@ -35,6 +35,11 @@
             </div>
           </div>
 
+          <MultiSelect v-model="filters.statuses" label="الحالة" :options="Object.keys(STATUS_LABELS)"
+            :labels="STATUS_LABELS" placeholder="كل الحالات" />
+          <MultiSelect v-model="filters.stages" label="المرحلة" :options="Object.keys(STAGE_LABELS)"
+            :labels="STAGE_LABELS" placeholder="كل المراحل" />
+
           <div class="filter-actions">
             <button type="submit" class="sbtn sbtn-primary" :disabled="loading">بحث</button>
             <button type="button" class="sbtn sbtn-ghost" :disabled="loading" @click="resetFilters">مسح الفلاتر</button>
@@ -50,6 +55,7 @@
           <span v-if="!loading && !error" class="count">{{ total }} طلب</span>
         </div>
 
+        <p v-if="deleteNotice" class="delete-notice" role="status">{{ deleteNotice }}</p>
         <div v-if="loading" class="state">جارِ التحميل...</div>
         <div v-else-if="error" class="state state-error">{{ error }}</div>
         <div v-else-if="items.length === 0" class="state">لا توجد نتائج مطابقة</div>
@@ -74,7 +80,13 @@
               </thead>
               <tbody>
                 <tr v-for="req in items" :key="req._id">
-                  <td class="material">{{ req.material }}</td>
+                  <td class="material">
+                    <div class="material-actions">
+                      <button type="button" class="delete-btn" :aria-label="'حذف طلب ' + req.material"
+                        @click="askDelete(req)">حذف</button>
+                      <bdi>{{ req.material }}</bdi>
+                    </div>
+                  </td>
                   <td>{{ req.company }}</td>
                   <td>{{ req.branch }}</td>
                   <td>{{ req.requester?.name ?? '—' }}</td>
@@ -102,11 +114,38 @@
         </template>
       </section>
     </main>
+
+    <dialog ref="deleteDialog" class="delete-dialog" aria-labelledby="delete-title"
+      aria-describedby="delete-warning" @cancel="deleting && $event.preventDefault()" @close="deleteTarget = null">
+      <template v-if="deleteTarget">
+        <h2 id="delete-title" class="title">حذف الطلب نهائيًا</h2>
+        <dl>
+          <dt>المادة</dt><dd><bdi>{{ deleteTarget.material }}</bdi></dd>
+          <dt>الشركة</dt><dd>{{ deleteTarget.company }}</dd>
+          <dt>الفرع</dt><dd>{{ deleteTarget.branch }}</dd>
+          <dt>مقدّم الطلب</dt><dd>{{ deleteTarget.requester?.name ?? '—' }}</dd>
+          <dt>تاريخ الطلب</dt><dd>{{ fmtDate(deleteTarget.createdAt) }}</dd>
+          <dt>الحالة والمرحلة</dt>
+          <dd>{{ STATUS_LABELS[deleteTarget.status] }} · {{ STAGE_LABELS[deleteTarget.stage] }}</dd>
+          <dt>السعر الحالي</dt><dd>{{ fmtPrice(deleteTarget.current_price) }}</dd>
+          <dt>السعر المطلوب</dt><dd>{{ fmtPrice(deleteTarget.requested_price) }}</dd>
+          <dt>السعر المعتمد</dt><dd>{{ fmtPrice(deleteTarget.approved_price) }}</dd>
+        </dl>
+        <p id="delete-warning">سيُحذف هذا الطلب نهائيًا من قاعدة البيانات مع متابعة الأفرع والتراجع المرتبطة به. لا يمكن التراجع عن الحذف، ولن تتغير الأسعار الفعلية في الأفرع.</p>
+        <p v-if="deleteError" class="state-error" role="alert">{{ deleteError }}</p>
+        <div class="filter-actions">
+          <button type="button" class="sbtn sbtn-ghost" autofocus :disabled="deleting" @click="deleteDialog.close()">إلغاء</button>
+          <button type="button" class="sbtn confirm-delete" :disabled="deleting" @click="deleteRequest">
+            {{ deleting ? 'جارٍ الحذف…' : 'تأكيد الحذف النهائي' }}
+          </button>
+        </div>
+      </template>
+    </dialog>
   </div>
 </template>
 
 <script setup>
-import { ref, reactive, onMounted } from 'vue';
+import { ref, reactive, onMounted, nextTick } from 'vue';
 import apiClient from '@/api/client';
 import { statusMark, stageMark } from '@/utils/statusMeta';
 import TopBar from '@/components/TopBar.vue';
@@ -126,11 +165,14 @@ const STAGE_LABELS = {
   'Reviewed': 'تمت المراجعة',
   'Pending Execution': 'بانتظار التعديل',
   'Completed': 'مكتمل',
+  'Cancelled': 'ملغى',
 };
 
 const emptyFilters = () => ({
   branches: [],
   companies: [],
+  statuses: [],
+  stages: [],
   material: '',
   approvedMin: '',
   approvedMax: '',
@@ -148,6 +190,42 @@ const pages = ref(1);
 const loading = ref(false);
 const error = ref('');
 const formError = ref('');
+
+const deleteDialog = ref(null);
+const deleteTarget = ref(null);
+const deleting = ref(false);
+const deleteError = ref('');
+const deleteNotice = ref('');
+
+async function askDelete(req) {
+  deleteError.value = '';
+  deleteNotice.value = '';
+  deleteTarget.value = req;
+  await nextTick();
+  deleteDialog.value.showModal();
+}
+
+async function deleteRequest() {
+  if (!deleteTarget.value || deleting.value) return;
+  const target = deleteTarget.value;
+  deleting.value = true;
+  deleteError.value = '';
+  try {
+    await apiClient.delete(`/search/requests/${target._id}`);
+    deleteNotice.value = `حُذف طلب ${target.material} في ${target.company} · ${target.branch} نهائيًا.`;
+  } catch (err) {
+    if (err.response?.status !== 404) {
+      deleteError.value = err.response?.data?.error || 'تعذّر تأكيد الحذف. تحقق من الاتصال وأعد المحاولة.';
+      return;
+    }
+    deleteNotice.value = 'هذا الطلب لم يعد موجودًا. حُدّثت النتائج.';
+  } finally {
+    deleting.value = false;
+  }
+  deleteDialog.value.close();
+  loadOptions();
+  fetchPage(items.value.length === 1 && page.value > 1 ? page.value - 1 : page.value);
+}
 
 let applied = emptyFilters();
 let seq = 0;
@@ -170,6 +248,8 @@ function buildParams(p) {
   const params = { page: p, limit: PAGE_SIZE };
   if (applied.branches.length) params.branches = applied.branches.join(',');
   if (applied.companies.length) params.companies = applied.companies.join(',');
+  if (applied.statuses.length) params.statuses = applied.statuses.join(',');
+  if (applied.stages.length) params.stages = applied.stages.join(',');
   if (applied.material.trim()) params.material = applied.material.trim();
   if (applied.approvedMin !== '') params.approved_min = applied.approvedMin;
   if (applied.approvedMax !== '') params.approved_max = applied.approvedMax;
@@ -185,6 +265,7 @@ async function fetchPage(p) {
   try {
     const { data } = await apiClient.get('/search/requests', { params: buildParams(p) });
     if (current !== seq) return;
+    if (p > data.pages) return fetchPage(data.pages);
     items.value = data.items;
     total.value = data.total;
     page.value = data.page;
@@ -198,16 +279,19 @@ async function fetchPage(p) {
 }
 
 function runSearch() {
+  deleteNotice.value = '';
   if (!validate()) return;
   applied = JSON.parse(JSON.stringify(filters));
   fetchPage(1);
 }
 
 function goToPage(p) {
+  deleteNotice.value = '';
   fetchPage(p);
 }
 
 function resetFilters() {
+  deleteNotice.value = '';
   Object.assign(filters, emptyFilters());
   formError.value = '';
   applied = emptyFilters();
@@ -298,13 +382,20 @@ onMounted(() => {
 
 .filters {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(255px, 100%), 1fr));
   gap: 16px;
   align-items: end;
   padding: 20px 22px;
 }
 
+.filters :deep(.ms) {
+  min-width: 0;
+  margin-bottom: 0;
+}
+
 .field {
+  margin-bottom: 0;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -397,6 +488,36 @@ onMounted(() => {
 }
 
 /* Results */
+
+.material-actions { display: flex; align-items: center; gap: 10px; }
+.delete-btn {
+  font: inherit;
+  font-size: 12px;
+  padding: 5px 10px;
+  color: #b91c1c;
+  background: var(--sp-danger-bg);
+  border: 1px solid #fecaca;
+  border-radius: 7px;
+  cursor: pointer;
+}
+.delete-btn:hover { background: #fee2e2; }
+.delete-notice { margin: 0; padding: 12px 22px; background: var(--sp-success-bg); color: var(--sp-success); }
+.delete-dialog {
+  width: min(460px, 94vw);
+  padding: 24px;
+  border: 0;
+  border-radius: 16px;
+  color: var(--sp-text);
+  font-size: 14px;
+}
+.delete-dialog::backdrop { background: #0f172a66; }
+.delete-dialog dl { display: grid; grid-template-columns: auto 1fr; gap: 8px 18px; }
+.delete-dialog dt { color: var(--sp-muted); }
+.delete-dialog dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.delete-dialog .filter-actions { flex-wrap: wrap; justify-content: flex-end; }
+#delete-warning { padding: 12px; border-radius: 8px; line-height: 1.7; background: var(--sp-danger-bg); color: #991b1b; }
+.confirm-delete { background: #b91c1c; color: white; }
+.confirm-delete:hover:not(:disabled) { background: #991b1b; }
 
 .state {
   min-height: 150px;

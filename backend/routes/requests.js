@@ -68,21 +68,18 @@ router.get('/:id', requireRole('requester'), async (req, res) => {
 // PATCH /api/v1/requests/:id/branch-update — الفرع يؤشر أنه نفّذ التعديل فعليًا
 router.patch('/:id/branch-update', requireRole('requester'), async (req, res) => {
   try {
-    const request = await Request.findById(req.params.id);
-    if (!request) return res.status(404).json({ error: 'Request not found' });
-
-    if (request.company !== req.user.company) {
-      return res.status(403).json({ error: 'This request does not belong to your company' });
+    const { company, branch } = req.user;
+    const request = await Request.findOneAndUpdate(
+      { _id: req.params.id, company, stage: 'Completed', branches_not_updated: branch },
+      { $pull: { branches_not_updated: branch }, $addToSet: { branches_updated: branch } },
+      { returnDocument: 'after' }
+    );
+    if (!request) {
+      const current = await Request.findById(req.params.id).select('company').lean();
+      if (!current) return res.status(404).json({ error: 'Request not found' });
+      if (current.company !== company) return res.status(403).json({ error: 'This request does not belong to your company' });
+      return res.status(409).json({ error: 'This update is no longer pending for your branch' });
     }
-
-    if (!request.branches_not_updated.includes(req.user.branch)) {
-      return res.status(409).json({ error: 'Your branch is not pending an update for this request' });
-    }
-
-    request.branches_not_updated = request.branches_not_updated.filter(b => b !== req.user.branch);
-    request.branches_updated.push(req.user.branch);
-    await request.save();
-
     res.json(request);
   } catch (err) {
     res.status(500).json({ error: 'Failed to update branch status' });

@@ -37,7 +37,7 @@ const requestSchema = new mongoose.Schema({
   },
   stage: {
     type: String,
-    enum: ['Received', 'Reviewed', 'Pending Execution', 'Completed'],
+    enum: ['Received', 'Reviewed', 'Pending Execution', 'Completed', 'Cancelled'],
     default: 'Received'
   },
   notes: {
@@ -50,6 +50,11 @@ const requestSchema = new mongoose.Schema({
   branches_not_updated: {
     type: [String],
     default: []
+  },
+  // Present only while a cancelled price change needs manual follow-up.
+  branches_pending_reversal: {
+    type: [String],
+    default: undefined
   },
   createdAt: {
     type: Date,

@@ -334,23 +334,41 @@ const branchUpdatesLoading = ref(true);
 const branchUpdatesError = ref('');
 const confirmingId = ref(null);
 
+let branchRefresh;
+let branchRevision = 0;
 async function fetchBranchUpdates() {
+  const revision = ++branchRevision;
   try {
     const response = await apiClient.get('/requests/branch-updates');
+    if (revision !== branchRevision) return false;
     branchUpdates.value = response.data;
+    branchUpdatesError.value = '';
+    return true;
   } catch (err) {
-    branchUpdatesError.value = err.response?.data?.error || t('requestsList.branchUpdatesErrorLoad');
+    if (revision === branchRevision) {
+      branchUpdatesError.value = err.response?.data?.error || t('requestsList.branchUpdatesErrorLoad');
+    }
+    return false;
   } finally {
     branchUpdatesLoading.value = false;
   }
+}
+
+function refreshVisibleBranches() {
+  if (!document.hidden && !confirmingId.value && !revealingBranchUpdates.value) fetchBranchUpdates();
 }
 
 async function confirmBranchUpdate(id) {
   confirmingId.value = id;
   try {
     await apiClient.patch(`/requests/${id}/branch-update`);
+    branchRevision++;
     branchUpdates.value = branchUpdates.value.filter((r) => r._id !== id);
   } catch (err) {
+    if ([404, 409].includes(err.response?.status)) {
+      await fetchBranchUpdates();
+      return;
+    }
     branchUpdatesError.value = err.response?.data?.error || t('requestsList.branchUpdatesErrorConfirm');
   } finally {
     confirmingId.value = null;
@@ -421,7 +439,7 @@ async function revealBranchUpdates() {
   if (revealingBranchUpdates.value) return;
   revealingBranchUpdates.value = true;
   try {
-    await exportBranchUpdatesXlsx();
+    if (await fetchBranchUpdates() && branchUpdates.value.length) await exportBranchUpdatesXlsx();
   } catch (err) {
     console.error('Excel export failed:', err);
   } finally {
@@ -807,7 +825,11 @@ onMounted(async () => {
   }
 });
 
-onMounted(fetchBranchUpdates);
+onMounted(() => {
+  fetchBranchUpdates();
+  document.addEventListener('visibilitychange', refreshVisibleBranches);
+  branchRefresh = setInterval(refreshVisibleBranches, 30000);
+});
 
 onMounted(() => {
   clockTimer = setInterval(() => {
@@ -818,6 +840,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   if (clockTimer) clearInterval(clockTimer);
+  clearInterval(branchRefresh);
+  document.removeEventListener('visibilitychange', refreshVisibleBranches);
 });
 </script>
 

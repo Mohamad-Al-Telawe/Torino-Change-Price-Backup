@@ -23,7 +23,7 @@
         <li v-for="opt in filtered" :key="opt">
           <label class="ms-option">
             <input type="checkbox" :checked="modelValue.includes(opt)" @change="toggle(opt)" />
-            <span>{{ opt }}</span>
+            <span>{{ optionLabel(opt) }}</span>
           </label>
         </li>
         <li v-if="!filtered.length" class="ms-empty">لا توجد خيارات</li>
@@ -38,6 +38,7 @@ import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
 const props = defineProps({
   modelValue: { type: Array, default: () => [] },
   options: { type: Array, default: () => [] },
+  labels: Object,
   label: { type: String, default: '' },
   placeholder: { type: String, default: 'الكل' },
 });
@@ -47,15 +48,17 @@ const root = ref(null);
 const open = ref(false);
 const query = ref('');
 
+const optionLabel = value => props.labels?.[value] ?? value;
+
 const filtered = computed(() => {
   const q = query.value.trim().toLowerCase();
-  return q ? props.options.filter((o) => String(o).toLowerCase().includes(q)) : props.options;
+  return q ? props.options.filter((o) => String(optionLabel(o)).toLowerCase().includes(q)) : props.options;
 });
 
 const summary = computed(() => {
   const n = props.modelValue.length;
   if (n === 0) return props.placeholder;
-  if (n <= 2) return props.modelValue.join('، ');
+  if (n <= 2) return props.modelValue.map(optionLabel).join('، ');
   return `${n} محدد`;
 });
 

@@ -75,6 +75,7 @@ const messages = {
             Reviewed: 'تمت المراجعة',
             'Pending Execution': 'بانتظار التعديل',
             Completed: 'اكتمل',
+            Cancelled: 'ملغى',
         },
         login: {
             title: 'تسجيل الدخول',
@@ -152,6 +153,7 @@ const messages = {
             Reviewed: 'Reviewed',
             'Pending Execution': 'Pending Execution',
             Completed: 'Completed',
+            Cancelled: 'Cancelled',
         },
         login: {
             title: 'Sign in',

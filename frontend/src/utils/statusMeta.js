@@ -13,5 +13,6 @@ export function stageMark(stage) {
     Reviewed: 'mark-info',
     'Pending Execution': 'mark-warning',
     Completed: 'mark-success',
+    Cancelled: 'mark-danger',
   }[stage] || 'mark-neutral';
 }

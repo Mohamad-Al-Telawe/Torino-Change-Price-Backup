@@ -2,6 +2,8 @@
   <div class="page-container" dir="rtl" lang="ar">
     <TopBar />
 
+    <div class="editor-layout">
+      <ReversalSidebar ref="reversalSidebar" />
     <div class="page-content">
       <div class="section">
         <div class="section-card">
@@ -51,7 +53,7 @@
                       <td>{{ req.requester?.name }}</td>
                       <td>
                         <button type="button" class="complete-price-btn" @click="completeEdit(req._id)"
-                          :disabled="completingId === req._id || completingAll">
+                          :disabled="completingId !== null || completingAll">
                           إتمام تعديل السعر
                         </button>
                       </td>
@@ -72,22 +74,38 @@
             </template>
           </div>
 
+          <p v-if="notificationWarning" class="notification-warning" role="alert">{{ notificationWarning }}</p>
           <p v-if="completeError" class="table-state error">{{ completeError }}</p>
         </div>
       </div>
 
       <div class="section">
         <div class="section-card">
-          <div class="section-header">
+          <div class="section-header tracking-header">
             <h2 class="section-title">المواد التي تم تعديل سعرها ولم تتعدل في الواقع بالكامل بعد</h2>
+            <div class="view-switch" role="group" aria-label="طريقة عرض المتابعة">
+              <button type="button" :aria-pressed="trackingView === 'material'"
+                @click="trackingView = 'material'">حسب المادة</button>
+              <button type="button" :aria-pressed="trackingView === 'branch'"
+                @click="trackingView = 'branch'">حسب الفرع</button>
+            </div>
+          </div>
+          <div class="company-tabs tracking-companies" role="group" aria-label="تصفية المتابعة حسب الشركة">
+            <button v-for="tab in trackingCompanies" :key="tab.value" type="button"
+              class="company-tab" :class="{ active: trackingCompany === tab.value }"
+              :aria-pressed="trackingCompany === tab.value" @click="trackingCompany = tab.value">
+              {{ tab.label }}
+            </button>
           </div>
 
+          <p v-if="cancelMessage" class="table-state" :class="{ error: cancelFailed }" role="status">{{ cancelMessage }}</p>
           <div v-if="trackingLoading" class="table-state">جارِ التحميل...</div>
           <div v-else-if="trackingError" class="table-state error">{{ trackingError }}</div>
-          <div v-else-if="tracking.length === 0" class="table-state empty">لا توجد مواد بانتظار تأكيد الأفرع</div>
+          <div v-else-if="!filteredTracking.length" class="table-state empty">لا توجد مواد بانتظار تأكيد الأفرع</div>
 
+          <BranchTracking v-else-if="trackingView === 'branch'" :items="filteredTracking" />
           <div v-else class="modified-items">
-            <div v-for="item in tracking" :key="item._id" class="modified-item"
+            <div v-for="item in filteredTracking" :key="item._id" class="modified-item"
               :class="{ 'is-expanded': expandedId === item._id }">
               <div class="modified-item-header" @click="toggleExpand(item._id)">
                 <div class="item-main">
@@ -95,6 +113,7 @@
                     class="material-photo" />
                   <div v-else class="material-photo placeholder">—</div>
                   <span class="item-name">{{ item.material }}</span>
+                  <span class="company-label">{{ item.company }}</span>
                 </div>
 
                 <div class="progress-wrapper">
@@ -126,6 +145,10 @@
                       </span>
                     </div>
                   </div>
+                  <div class="cancel-actions">
+                    <span>السعر السابق {{ item.current_price }} · السعر المعتمد {{ item.approved_price }}</span>
+                    <button class="cancel-price" type="button" @click="askCancel(item)">إلغاء التعديل</button>
+                  </div>
                 </div>
               </transition>
             </div>
@@ -133,6 +156,21 @@
         </div>
       </div>
     </div>
+    </div>
+
+    <dialog ref="cancelDialog" class="cancel-dialog" aria-labelledby="cancel-title" @cancel="cancelling && $event.preventDefault()">
+      <form v-if="cancelTarget" @submit.prevent="cancelEdit">
+        <h2 id="cancel-title">تأكيد إلغاء التعديل</h2>
+        <p><bdi>{{ cancelTarget.material }}</bdi> · {{ cancelTarget.company }}</p>
+        <p>السعر المعتمد {{ cancelTarget.approved_price }} — العودة إلى السعر السابق {{ cancelTarget.current_price }}</p>
+        <p>أكدت التعديل {{ cancelTarget.branches_updated.length }} من الأفرع، وبقي {{ cancelTarget.branches_not_updated.length }} دون تأكيد.</p>
+        <p>سيُسحب الطلب من قوائم الأفرع. تابع إعادة السعر السابق يدويًا مع الأفرع التي أكدت التعديل.</p>
+        <div class="cancel-actions">
+          <button type="submit" class="cancel-price" :disabled="cancelling">{{ cancelling ? 'جارٍ الإلغاء…' : 'تأكيد الإلغاء' }}</button>
+          <button type="button" class="btn btn-ghost" :disabled="cancelling" @click="cancelDialog.close()">تراجع</button>
+        </div>
+      </form>
+    </dialog>
   </div>
 </template>
 
@@ -141,6 +179,8 @@ import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue';
 // import axios from 'axios';
 import apiClient from '@/api/client';
 import TopBar from '@/components/TopBar.vue';
+import ReversalSidebar from './ReversalSidebar.vue';
+import BranchTracking from './BranchTracking.vue';
 
 // const PHOTO_URL = 'http://127.0.0.1:4000/api/v1/material_photo';
 
@@ -159,12 +199,23 @@ const error = ref('');
 const completingId = ref(null);
 const completingAll = ref(false);
 const completeError = ref('');
+const notificationWarning = ref('');
 const selectedCompany = ref('all');
 
 const tracking = ref([]);
 const trackingLoading = ref(true);
 const trackingError = ref('');
 const expandedId = ref(null);
+const trackingView = ref('material');
+const trackingCompany = ref('all');
+const trackingCompanies = computed(() => {
+  const known = new Set(companyTabs.map(tab => tab.value));
+  const extra = new Set(tracking.value.map(item => item.company).filter(name => !known.has(name)));
+  return [...companyTabs, ...Array.from(extra, name => ({ value: name, label: name }))];
+});
+const filteredTracking = computed(() => trackingCompany.value === 'all'
+  ? tracking.value
+  : tracking.value.filter(item => item.company === trackingCompany.value));
 
 const photoUrls = reactive({});
 const photoRequested = new Set();
@@ -230,8 +281,12 @@ async function fetchEdits() {
 async function completeEdit(id) {
   completingId.value = id;
   completeError.value = '';
+  notificationWarning.value = '';
   try {
-    await apiClient.patch(`/price-edits/${id}`);
+    const { data } = await apiClient.patch(`/price-edits/${id}`);
+    if (data.notified === false) {
+      notificationWarning.value = `تم تعديل سعر ${data.material}، لكن تعذّر تأكيد إرسال إشعار تلغرام لشركة ${data.company}.`;
+    }
     edits.value = edits.value.filter((r) => r._id !== id);
     fetchTracking();
   } catch (err) {
@@ -252,25 +307,23 @@ async function completeAll() {
 
   completingAll.value = true;
   completeError.value = '';
+  notificationWarning.value = '';
 
-  const results = await Promise.allSettled(
-    targets.map((r) => apiClient.patch(`/price-edits/${r._id}`))
-  );
-
-  const doneIds = new Set();
-  results.forEach((res, idx) => {
-    if (res.status === 'fulfilled') doneIds.add(targets[idx]._id);
-  });
-
-  edits.value = edits.value.filter((r) => !doneIds.has(r._id));
-
-  const failed = targets.length - doneIds.size;
-  if (failed > 0) {
-    completeError.value = `فشل إتمام ${failed} من ${targets.length} طلب`;
+  try {
+    const { data } = await apiClient.post('/price-edits/complete-all', { ids: targets.map(r => r._id) });
+    const doneIds = new Set(data.completedIds);
+    edits.value = edits.value.filter(r => !doneIds.has(r._id));
+    const failed = targets.length - doneIds.size;
+    if (failed) completeError.value = `لم يكتمل تعديل ${failed} من ${targets.length} طلب.`;
+    if (data.notificationFailures.length) {
+      notificationWarning.value = `حُفظت التعديلات الناجحة، لكن تعذّر تأكيد إرسال إشعارات تلغرام إلى ${data.notificationFailures.join('، ')}.`;
+    }
+    if (doneIds.size) fetchTracking();
+  } catch (err) {
+    completeError.value = err.response?.data?.error || 'تعذّر تأكيد التعديلات. حدّث الصفحة للتحقق.';
+  } finally {
+    completingAll.value = false;
   }
-  if (doneIds.size > 0) fetchTracking();
-
-  completingAll.value = false;
 }
 
 // function csvCell(value) {
@@ -360,7 +413,45 @@ async function exportXlsx() {
   URL.revokeObjectURL(url);
 }
 
+const reversalSidebar = ref(null);
+const cancelDialog = ref(null);
+const cancelTarget = ref(null);
+const cancelling = ref(false);
+const cancelMessage = ref('');
+const cancelFailed = ref(false);
+
+function askCancel(item) {
+  cancelMessage.value = '';
+  cancelTarget.value = item;
+  cancelDialog.value.showModal();
+}
+
+async function cancelEdit() {
+  if (cancelling.value) return;
+  cancelling.value = true;
+  cancelFailed.value = false;
+  const item = cancelTarget.value;
+  try {
+    const { data } = await apiClient.patch(`/price-edits/${item._id}/cancel`);
+    tracking.value = tracking.value.filter(row => row._id !== item._id);
+    expandedId.value = null;
+    reversalSidebar.value.add(data);
+    cancelMessage.value = `أُلغي تعديل ${item.material} في ${item.company} وأُضيف إلى متابعة التراجع.`;
+  } catch (err) {
+    cancelFailed.value = true;
+    cancelMessage.value = err.response?.data?.error || 'تعذّر إلغاء التعديل. أعد تحميل الصفحة للتحقق.';
+    if (err.response?.status === 409) {
+      fetchTracking();
+      reversalSidebar.value.refresh();
+    }
+  } finally {
+    cancelling.value = false;
+    cancelDialog.value.close();
+  }
+}
+
 async function fetchTracking() {
+  trackingError.value = '';
   trackingLoading.value = true;
   try {
     const response = await apiClient.get('/price-edits/materials-status');
@@ -425,7 +516,45 @@ onBeforeUnmount(() => {
   box-sizing: border-box;
 }
 
+.editor-layout {
+  display: flex;
+  flex-direction: row-reverse;
+  align-items: flex-start;
+  gap: 20px;
+  max-width: 1460px;
+  margin: auto;
+}
+
+.cancel-dialog {
+  width: min(460px, 94vw);
+  border: none;
+  border-radius: 16px;
+  color: var(--text);
+  padding: 24px;
+  line-height: 1.7;
+}
+
+.cancel-dialog::backdrop { background: #0f172a66; }
+.cancel-dialog h2 { font-size: 19px; margin: 0; }
+.cancel-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; font-size: 14px; }
+.cancel-price {
+  background: #b91c1c;
+  border: 0;
+  border-radius: 8px;
+  padding: 9px 14px;
+  color: white;
+  font: inherit;
+  cursor: pointer;
+}
+.cancel-price:disabled { opacity: .6; cursor: wait; }
+.company-label { font-size: 12px; color: var(--text-secondary); }
+
+@media (max-width: 960px) {
+  .editor-layout { display: block; }
+}
+
 .page-content {
+  min-width: 0;
   width: min(1100px, 100%);
   margin: 0 auto;
 }
@@ -660,6 +789,14 @@ onBeforeUnmount(() => {
   box-shadow: none;
 }
 
+.notification-warning {
+  padding: 14px 20px;
+  margin: 0;
+  background: var(--warning-bg);
+  color: #92400e;
+  font-size: 14px;
+}
+
 /* Shared loading/error/empty states */
 
 .table-state {
@@ -682,6 +819,39 @@ onBeforeUnmount(() => {
 }
 
 /* Section two — cards */
+
+.tracking-header {
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.tracking-header h2 { flex: 1 1 360px; }
+
+.view-switch {
+  display: flex;
+  padding: 4px;
+  background: #edf2f9;
+  border-radius: 10px;
+  margin-inline-start: auto;
+}
+
+.view-switch button {
+  cursor: pointer;
+  border: none;
+  background: transparent;
+  color: #475569;
+  padding: 9px 14px;
+  border-radius: 7px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.view-switch button[aria-pressed="true"] {
+  background: white;
+  color: var(--primary-hover);
+  box-shadow: 0 1px 5px rgb(15 23 42 / 12%);
+}
 
 .modified-items {
   display: flex;

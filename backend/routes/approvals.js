@@ -18,6 +18,7 @@ router.get('/', async (req, res) => {
     // Fetch the price history once for the pending materials, across all branches.
     const history = await Request.find({
       status: { $in: ['Approved', 'Approved with Modification'] },
+      stage: { $ne: 'Cancelled' },
       company: { $in: [...new Set(requests.map(r => r.company))] },
       material: { $in: [...new Set(requests.map(r => r.material))] },
       createdAt: { $lte: requests[requests.length - 1].createdAt }

@@ -10,4 +10,5 @@ export const stageLabels = {
   'Reviewed': 'تمت المراجعة',
   'Pending Execution': 'بانتظار التعديل',
   'Completed': 'اكتمل',
+  'Cancelled': 'ملغى',
 };

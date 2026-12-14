@@ -62,7 +62,8 @@ async function complete() {
   completeError.value = '';
   completing.value = true;
   try {
-    await apiClient.patch(`/price-edits/${route.params.id}`);
+    const { data } = await apiClient.patch(`/price-edits/${route.params.id}`);
+    if (data.notified === false) window.alert('تم تعديل السعر، لكن تعذّر تأكيد إرسال إشعار تلغرام للشركة.');
     router.push('/price-edits');
   } catch (err) {
     completeError.value = err.response?.data?.error || 'فشل تنفيذ العملية';

@@ -51,6 +51,12 @@ router.get('/requests', async (req, res) => {
     const companies = toList(req.query.companies);
     if (companies.length) filter.company = { $in: companies };
 
+    const statuses = toList(req.query.statuses);
+    if (statuses.length) filter.status = { $in: statuses };
+
+    const stages = toList(req.query.stages);
+    if (stages.length) filter.stage = { $in: stages };
+
     const material = String(req.query.material ?? '').trim();
     if (material) filter.material = { $regex: escapeRegex(material), $options: 'i' };
 
@@ -76,7 +82,7 @@ router.get('/requests', async (req, res) => {
     const [items, total] = await Promise.all([
       Request.find(filter)
         .populate('requester', 'name')
-        .sort({ createdAt: -1 })
+        .sort({ createdAt: -1, _id: -1 })
         .skip((page - 1) * limit)
         .limit(limit)
         .lean(),
@@ -86,6 +92,20 @@ router.get('/requests', async (req, res) => {
     res.json({ items, total, page, pages: Math.max(Math.ceil(total / limit), 1) });
   } catch (err) {
     res.status(500).json({ error: 'Failed to search requests' });
+  }
+});
+
+// All three search roles may delete a single request, including its branch follow-up.
+router.delete('/requests/:id', async (req, res) => {
+  if (!/^[a-f0-9]{24}$/i.test(req.params.id)) {
+    return res.status(400).json({ error: 'معرّف الطلب غير صالح.' });
+  }
+  try {
+    const result = await Request.deleteOne({ _id: req.params.id });
+    if (!result.deletedCount) return res.status(404).json({ error: 'الطلب غير موجود أو حُذف مسبقًا.' });
+    res.sendStatus(204);
+  } catch {
+    res.status(500).json({ error: 'تعذّر حذف الطلب. حاول مجددًا.' });
   }
 });
 
