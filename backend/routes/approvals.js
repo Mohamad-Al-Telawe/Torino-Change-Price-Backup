@@ -11,7 +11,40 @@ router.get('/', async (req, res) => {
   try {
     const requests = await Request.find({ status: 'Under Review' })
       .populate('requester', 'name number company branch')
-      .sort({ createdAt: 1 });
+      .sort({ createdAt: 1, _id: 1 })
+      .lean();
+    if (!requests.length) return res.json([]);
+
+    // Fetch the price history once for the pending materials, across all branches.
+    const history = await Request.find({
+      status: { $in: ['Approved', 'Approved with Modification'] },
+      company: { $in: [...new Set(requests.map(r => r.company))] },
+      material: { $in: [...new Set(requests.map(r => r.material))] },
+      createdAt: { $lte: requests[requests.length - 1].createdAt }
+    })
+      .select('company material createdAt current_price approved_price')
+      .sort({ createdAt: 1, _id: 1 })
+      .lean();
+
+    // Walk both lists in creation order so each row sees only earlier requests.
+    const key = r => JSON.stringify([r.company, r.material]);
+    const latest = new Map();
+    let i = 0;
+    for (const request of requests) {
+      while (i < history.length) {
+        const previous = history[i];
+        const diff = previous.createdAt - request.createdAt;
+        if (diff > 0 || (diff === 0 && String(previous._id) >= String(request._id))) break;
+        latest.set(key(previous), {
+          _id: previous._id,
+          createdAt: previous.createdAt,
+          current_price: previous.current_price,
+          approved_price: previous.approved_price
+        });
+        i++;
+      }
+      request.lastChange = latest.get(key(request)) ?? null;
+    }
     res.json(requests);
   } catch (err) {
     res.status(500).json({ error: 'Failed to fetch pending approvals' });

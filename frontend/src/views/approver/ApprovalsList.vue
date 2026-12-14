@@ -2,13 +2,19 @@
   <div class="page-container">
     <TopBar />
 
+    <div class="approvals-layout">
+      <DuplicateMaterials v-if="!duplicatesHidden" :requests="approvals" :loading="loading" :error="error"
+        @hide="setDuplicatesHidden(true)" @jump="jumpToDuplicate" />
+      <button v-else type="button" class="btn-ghost reopen-duplicates"
+        @click="setDuplicatesHidden(false)">إظهار المواد المكررة</button>
+
     <div class="page-content">
       <section class="section">
         <div class="section-card">
           <div class="section-header">
             <h1 class="section-title">طلبات بانتظار المراجعة</h1>
             <div class="company-tabs">
-              <button v-for="tab in companyTabs" :key="tab.value" type="button" class="company-tab"
+              <button v-for="tab in companyTabs" :key="tab.value" type="button" class="company-tab" :disabled="loading || !!error"
                 :class="{ active: selectedCompany === tab.value }" @click="selectedCompany = tab.value">
                 {{ tab.label }}<span class="tab-count">({{ companyCounts[tab.value] ?? 0 }})</span>
               </button>
@@ -21,16 +27,25 @@
         <div class="section-card movement-card">
           <div class="section-header">
             <label for="movementText" class="section-title">حركة المادة (الصق النص المنسوخ من Excel)</label>
+            <div class="draft-actions">
+              <span v-if="!loading && !error && !draftError" role="status">
+                {{ pendingWrites ? 'جارٍ حفظ المسودة…' : 'الحفظ التلقائي مفعّل على هذا المتصفح' }}
+              </span>
+              <button type="button" class="btn-ghost btn-sm delete-draft"
+                :disabled="loading || !!error || filteredApprovals.some(r => decisions[r._id]?.submitting)"
+                @click="deleteDraft(approvals)">حذف المسودة</button>
+            </div>
           </div>
 
           <div class="movement-card-body">
-            <textarea id="movementText" v-model="movementText" class="movement-textarea"
+            <p v-if="draftError" role="alert" class="status-pill danger">{{ draftError }}</p>
+            <textarea id="movementText" v-model="movementText" :disabled="loading || !!error" class="movement-textarea"
               placeholder="انسخ الجدول من Excel ثم الصقه هنا..."></textarea>
 
             <div class="movement-actions">
               <label class="tax-label">
                 نسبة الضريبة %
-                <input type="number" v-model.number="taxPercent" min="0" step="0.1" class="tax-input">
+                <input type="number" v-model.number="taxPercent" :disabled="loading || !!error" min="0" step="0.1" class="tax-input">
               </label>
 
               <div class="movement-actions-row">
@@ -45,8 +60,8 @@
                 <div class="action-group primary-actions">
                   <button type="button" class="btn-primary btn-sm" @click="runAnalysis">تحليل الحركة</button>
                   <button type="button" class="btn-primary btn-sm" @click="exportPdf"
-                    :disabled="!analysisResult.length || exportingPdf">
-                    {{ exportingPdf ? '... جارٍ التصدير' : '🖨️ تصدير PDF' }}
+                    :disabled="!analysisResult.length || exportingPdf || fetchingImages">
+                    {{ exportingPdf ? pdfProgress : '🖨️ تصدير PDF' }}
                   </button>
                   <button type="button" class="btn-primary btn-sm" :disabled="!analysisResult.length || fetchingImages"
                     @click="fetchImages">
@@ -80,29 +95,44 @@
                   <th>السعر الحالي</th>
                   <th>السعر المطلوب</th>
                   <th>مقدّم الطلب</th>
+                  <th>سبب طلب التعديل</th>
+                  <th>آخر تعديل</th>
                   <th>القرار</th>
                 </tr>
               </thead>
               <tbody>
                 <template v-for="(req, i) in filteredApprovals" :key="req._id">
-                  <tr class="stamp-in" :style="{ '--i': i }">
+                  <tr :id="'approval-' + req._id" class="stamp-in" tabindex="-1"
+                    :class="{ 'duplicate-highlight': highlightedIds.has(req._id) }"
+                    :style="{ '--i': Math.min(i, 8) }">
                     <td>{{ req.material }}</td>
                     <td>{{ req.current_price }}</td>
                     <td class="requested-price">{{ req.requested_price }}</td>
                     <td>{{ req.requester?.name }}</td>
+                    <td class="request-reason" dir="auto">{{ req.notes?.trim() || '—' }}</td>
+                    <td class="last-change">
+                      <template v-if="req.lastChange">
+                        <div dir="ltr">{{ changeDate.format(new Date(req.lastChange.createdAt)) }}</div>
+                        <strong dir="ltr">{{ req.lastChange.current_price }} → {{ req.lastChange.approved_price }}</strong>
+                      </template>
+                      <span v-else>طلب جديد</span>
+                    </td>
                     <td class="decision-cell">
                       <div class="decision-controls">
                         <div class="decision-row-controls">
-                          <select v-model="decisions[req._id].decision" class="decision-select"
-                            @change="onDecisionChange(req._id)">
+                          <select :value="decisions[req._id].choice" class="decision-select"
+                            aria-label="القرار" :disabled="decisions[req._id].submitting"
+                            @change="onDecisionChange(req, $event.target)">
                             <option value="">-</option>
-                            <option value="approve">مقبول بسبب الحركة الوسط</option>
-                            <option value="approve">مقبول بسبب الحركة السيئة</option>
-                            <option value="approve">مقبول بسبب الحركة الوسط آخرة فترة</option>
-                            <option value="modify">مقبول مع تعديل السعر</option>
-                            <option value="reject">مرفوض بسبب الحركة الجيدة</option>
-                            <option value="reject">مرفوض بسبب إنها عم تمشي</option>
+                            <option v-for="(preset, key) in decisionPresets" :key="key" :value="key">
+                              {{ preset.text }}
+                            </option>
+                            <option value="custom">اكتب بنفسك</option>
                           </select>
+
+                          <button v-if="decisions[req._id].choice === 'custom'" type="button"
+                            class="btn-ghost btn-sm" :disabled="decisions[req._id].submitting"
+                            @click="openCustomDecision(req)">تعديل القرار</button>
 
                           <button type="button" class="btn-primary btn-sm"
                             :disabled="decisions[req._id].submitting || !decisions[req._id].decision"
@@ -111,7 +141,13 @@
                           </button>
                         </div>
 
-                        <div v-if="decisions[req._id].decision === 'modify' && !decisions[req._id].showPricePopup"
+                        <div v-if="decisions[req._id].choice === 'custom'" class="custom-summary">
+                          {{ customStatuses[decisions[req._id].decision] }}
+                          <template v-if="decisions[req._id].decision === 'modify'">
+                            — السعر المعتمد: {{ decisions[req._id].approved_price }}
+                          </template>
+                        </div>
+                        <div v-else-if="decisions[req._id].decision === 'modify' && !decisions[req._id].showPricePopup"
                           class="price-badge" @click="decisions[req._id].showPricePopup = true">
                           السعر: {{ decisions[req._id].approved_price ?? 'حدد' }}
                         </div>
@@ -130,7 +166,7 @@
                   </tr>
 
                   <tr class="decision-row">
-                    <td colspan="6">
+                    <td colspan="7">
                       <div v-if="materialTableData.has(req._id)" class="item-table-wrap">
                         <table class="flat-table">
                           <thead>
@@ -188,9 +224,8 @@
                       <div class="note-row" :style="{ background: decisions[req._id].noteColor }">
                         <span class="color-dot" :style="{ background: decisions[req._id].noteColor }"
                           @click="openNoteColorPicker(req._id)"></span>
-                        <div class="note-text" contenteditable="true" data-placeholder="اكتب ملاحظة هنا..." v-once
-                          @input="decisions[req._id].notes = $event.target.textContent">{{ decisions[req._id].notes }}
-                        </div>
+                        <textarea v-model="decisions[req._id].notes" class="note-text" rows="1"
+                          aria-label="ملاحظة القرار" placeholder="اكتب ملاحظة هنا..."></textarea>
                       </div>
                     </td>
                   </tr>
@@ -201,15 +236,40 @@
         </div>
       </section>
     </div>
+    </div>
+
+    <dialog ref="customDialog" class="custom-dialog" aria-labelledby="custom-title" @close="customDraft = null">
+      <form v-if="customDraft" @submit.prevent="saveCustomDecision">
+        <h2 id="custom-title">اكتب بنفسك — <bdi>{{ customDraft.material }}</bdi></h2>
+        <label>نص القرار
+          <textarea v-model="customDraft.text" rows="4" dir="auto" required autofocus
+            placeholder="اكتب نص القرار الذي سيظهر في التقرير"></textarea>
+        </label>
+        <label>حالة القرار
+          <select v-model="customDraft.status" required>
+            <option disabled value="">اختر حالة القرار</option>
+            <option v-for="(label, status) in customStatuses" :key="status" :value="status">{{ label }}</option>
+          </select>
+        </label>
+        <label v-if="customDraft.status === 'modify'">السعر المعتمد
+          <input v-model.number="customDraft.price" type="number" min="0" step="0.01" required>
+        </label>
+        <div class="custom-actions">
+          <button type="submit" class="btn-primary" :disabled="!customDraft.text.trim() || !customDraft.status">حفظ</button>
+          <button type="button" class="btn-ghost" @click="customDialog.close()">إلغاء</button>
+        </div>
+      </form>
+    </dialog>
 
     <input type="file" accept="image/*" ref="imageFileInputRef" style="display:none" @change="onImageFileChange">
     <input type="color" ref="noteColorInputRef" style="display:none" @input="onNoteColorChange">
     <div ref="pdfReportRef" class="pdf-report-hidden">
       <div v-for="entry in reportItems" :key="entry.item.code" class="item-table-wrap">
-        <table class="ledger-table report-info-table" v-if="entry.req">
+        <table class="report-info-table" v-if="entry.rows.length">
           <thead>
             <tr>
               <th>المادة</th>
+              <th>الشركة / الفرع</th>
               <th>السعر الحالي</th>
               <th>السعر المطلوب</th>
               <th>مقدّم الطلب</th>
@@ -217,12 +277,13 @@
             </tr>
           </thead>
           <tbody>
-            <tr>
-              <td>{{ entry.req.material }}</td>
-              <td>{{ entry.req.current_price }}</td>
-              <td>{{ entry.req.requested_price }}</td>
-              <td>{{ entry.req.requester?.name }}</td>
-              <td>{{ entry.decisionText }}</td>
+            <tr v-for="{ req, decision } in entry.rows" :key="req._id">
+              <td>{{ req.material }}</td>
+              <td><bdi>{{ req.company }}</bdi> / <bdi>{{ req.branch }}</bdi></td>
+              <td>{{ req.current_price }}</td>
+              <td>{{ req.requested_price }}</td>
+              <td>{{ req.requester?.name }}</td>
+              <td class="report-decision">{{ reportDecisionText(decision) }}</td>
             </tr>
           </tbody>
         </table>
@@ -242,22 +303,23 @@
             </tr>
           </thead>
           <tbody>
-            <tr v-for="(r, ri) in entry.flatRows" :key="ri">
+            <tr v-for="(r, ri) in entry.flatRows" :key="ri"
+              :data-branch-rows="r._isFirstOfBranch ? r._branchRowCount : null">
               <td v-if="ri === 0" :rowspan="entry.flatRows.length" class="img-cell">
                 <img v-if="itemImages[entry.item.code]" :src="itemImages[entry.item.code]" class="item-img"
                   :alt="entry.item.code">
                 <div v-else class="img-placeholder">+</div>
               </td>
               <td v-if="ri === 0" :rowspan="entry.flatRows.length" class="code-cell">{{ entry.item.code }}</td>
-              <td v-if="r._isFirstOfBranch" :rowspan="r._branchRowCount">{{ r.branch }}</td>
-              <td v-if="r._isFirstOfBranch" :rowspan="r._branchRowCount">{{ r.inputQuantity }}</td>
+              <td data-branch-left v-if="r._isFirstOfBranch" :rowspan="r._branchRowCount">{{ r.branch }}</td>
+              <td data-branch-left v-if="r._isFirstOfBranch" :rowspan="r._branchRowCount">{{ r.inputQuantity }}</td>
               <td>{{ r.numSales }}</td>
               <td>{{ r.price }}</td>
               <td>{{ r.firstInput }}</td>
               <td>{{ r.dateLastSale }}</td>
-              <td v-if="r._isFirstOfBranch" :rowspan="r._branchRowCount"
+              <td data-branch-right v-if="r._isFirstOfBranch" :rowspan="r._branchRowCount"
                 :class="r._balanceVal > 0 ? 'bal-pos' : 'bal-zero'">{{ r.balance }}</td>
-              <td v-if="r._isFirstOfBranch" :rowspan="r._branchRowCount">{{ r.notes }}</td>
+              <td data-branch-right v-if="r._isFirstOfBranch" :rowspan="r._branchRowCount">{{ r.notes }}</td>
             </tr>
             <tr class="totals-row">
               <td colspan="3">المجموع</td>
@@ -271,9 +333,13 @@
             </tr>
           </tbody>
         </table>
-        <div class="note-row note-bottom" :style="{ background: entry.noteColor }">
-          <span class="color-dot" :style="{ background: entry.noteColor }"></span>
-          <div class="note-text">{{ entry.noteText }}</div>
+        <div v-for="{ req, decision } in entry.notes" :key="req._id" class="note-row note-bottom"
+          :style="{ background: decision.noteColor }">
+          <span class="color-dot" :style="{ background: decision.noteColor }"></span>
+          <div class="note-text">
+            <strong v-if="entry.rows.length > 1">{{ req.company }} / {{ req.branch }} — {{ req.requester?.name }} · </strong>
+            {{ decision.notes }}
+          </div>
         </div>
       </div>
     </div>
@@ -281,19 +347,34 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue';
+import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue';
 import apiClient from '@/api/client';
+import { useAuthStore } from '@/stores/auth';
+import { useApprovalDrafts } from './useApprovalDrafts.js';
 import TopBar from '@/components/TopBar.vue';
+import DuplicateMaterials from './DuplicateMaterials.vue';
 import { parseExcelText, groupByCode } from '@/lib/priceAnalysis/parseExcelText.js';
+import { splitMaterial, measurePages } from '@/lib/priceAnalysis/reportPagination.js';
 import { analyzeData } from '@/lib/priceAnalysis/analyzeData.js';
 import html2canvas from 'html2canvas';
 import { jsPDF } from 'jspdf';
 
+const changeDate = new Intl.DateTimeFormat('en-GB');
 const approvals = ref([]);
 const loading = ref(true);
 const error = ref('');
-const selectedCompany = ref('UAE');
-const decisions = ref({});
+const decisionPresets = {
+  average: { status: 'approve', text: 'مقبول بسبب الحركة الوسط' },
+  slow: { status: 'approve', text: 'مقبول بسبب الحركة السيئة' },
+  recent: { status: 'approve', text: 'مقبول بسبب الحركة الوسط آخرة فترة' },
+  modify: { status: 'modify', text: 'مقبول مع تعديل السعر' },
+  good: { status: 'reject', text: 'مرفوض بسبب الحركة الجيدة' },
+  selling: { status: 'reject', text: 'مرفوض بسبب إنها عم تمشي' },
+};
+const customStatuses = { approve: 'مقبول', modify: 'مقبول مع تعديل', reject: 'مرفوض' };
+const customDialog = ref(null);
+const customDraft = ref(null);
+const submittedDecisions = ref([]);
 
 const companyTabs = [
   { value: 'all', label: 'الكل' },
@@ -304,11 +385,49 @@ const companyTabs = [
   { value: 'TNZ', label: 'TNZ' },
 ];
 
-const filteredApprovals = computed(() =>
-  selectedCompany.value === 'all'
-    ? approvals.value
-    : approvals.value.filter((req) => req.company === selectedCompany.value)
-);
+const {
+  selectedCompany, decisions, movementText, taxPercent, restoreDrafts, deleteDraft, draftError, pendingWrites,
+} = useApprovalDrafts(useAuthStore().user?.id, companyTabs);
+
+const materialOrder = new Intl.Collator('ar', { numeric: true, sensitivity: 'base' });
+
+const filteredApprovals = computed(() => {
+  const rows = selectedCompany.value === 'all'
+    ? approvals.value.slice()
+    : approvals.value.filter(req => req.company === selectedCompany.value);
+  return rows.sort((a, b) => materialOrder.compare(a.material.trim(), b.material.trim()));
+});
+
+const duplicatesKey = 'approvals.duplicatesHidden';
+const duplicatesHidden = ref(false);
+try {
+  duplicatesHidden.value = localStorage.getItem(duplicatesKey) === 'true';
+} catch { /* Storage is optional. */ }
+
+function setDuplicatesHidden(hidden) {
+  duplicatesHidden.value = hidden;
+  try {
+    localStorage.setItem(duplicatesKey, String(hidden));
+  } catch { /* Keep the preference for this visit. */ }
+}
+
+const highlightedIds = ref(new Set());
+let highlightTimer;
+async function jumpToDuplicate(group) {
+  clearTimeout(highlightTimer);
+  selectedCompany.value = group.company;
+  highlightedIds.value = new Set(group.ids);
+  await nextTick();
+  const first = filteredApprovals.value.find(req => highlightedIds.value.has(req._id));
+  const row = first && document.getElementById('approval-' + first._id);
+  if (row) {
+    row.focus({ preventScroll: true });
+    const behavior = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
+    row.cells[0].scrollIntoView({ behavior, block: 'center', inline: 'nearest' });
+  }
+  highlightTimer = setTimeout(() => highlightedIds.value.clear(), 3500);
+}
+onBeforeUnmount(() => clearTimeout(highlightTimer));
 
 const companyCounts = computed(() => {
   const counts = { all: approvals.value.length };
@@ -335,8 +454,6 @@ async function copyMaterials() {
 }
 
 // ── تحليل حركة المادة ─────────────────────────────
-const movementText = ref('');
-const taxPercent = ref(5);
 const analysisResult = ref([]);
 const analysisError = ref('');
 
@@ -401,13 +518,34 @@ const materialTableData = computed(() => {
   return map;
 });
 
+let movementTimer;
+watch([movementText, selectedCompany], ([text]) => {
+  clearTimeout(movementTimer);
+  cancelImageFetch();
+  analysisResult.value = [];
+  analysisError.value = '';
+  imagesMessage.value = '';
+  if (text.trim()) movementTimer = setTimeout(runAnalysis, 350);
+});
+
+onBeforeUnmount(() => {
+  clearTimeout(movementTimer);
+  cancelImageFetch();
+});
+
 function runAnalysis() {
+  clearTimeout(movementTimer);
   analysisError.value = '';
   try {
-    const rows = parseExcelText(movementText.value);
+    const rows = parseExcelText(movementText.value).filter(row => row.code);
+    if (!rows.length && movementText.value.trim()) {
+      analysisError.value = 'لم يتم العثور على أكواد مواد. تأكد من نسخ أعمدة الحركة من Excel.';
+      return;
+    }
     const groups = groupByCode(rows);
     const taxRate = 1 + (Number(taxPercent.value) || 0) / 100;
     analysisResult.value = analyzeData(groups, taxRate);
+    if (analysisResult.value.length) fetchImages();
   } catch (err) {
     console.error(err);
     analysisError.value = 'تعذّر تحليل النص الملصوق — تأكد من نسخه كاملاً من Excel';
@@ -425,35 +563,41 @@ function clearAnalysis() {
 // ── تصدير PDF (جميع المواد المحلّلة حالياً، تقرير واحد) ──────────
 const pdfReportRef = ref(null);
 const exportingPdf = ref(false);
+const pdfProgress = ref('');
 const pdfError = ref('');
 
-const decisionLabels = {
-  '': '-',
-  approve: 'قبول بالسعر المطلوب',
-  modify: 'قبول مع تعديل',
-  reject: 'رفض',
-};
+function reportDecisionText(d) {
+  if (!d?.decision) return '-';
+  const text = d.choice === 'custom' ? d.customText : decisionPresets[d.choice]?.text;
+  return d.decision === 'modify' ? `${text} — السعر المعتمد: ${d.approved_price ?? '—'}` : text;
+}
 
-const reportItems = computed(() =>
-  analysisResult.value.map((item) => {
-    const req = approvals.value.find((r) => r.material === item.code);
-    const decision = req ? decisions.value[req._id] : null;
-    const decisionText = !decision || !decision.decision
-      ? decisionLabels['']
-      : decision.decision === 'modify'
-        ? `${decisionLabels.modify} — السعر المعتمد: ${decision.approved_price ?? '—'}`
-        : decisionLabels[decision.decision];
+const reportItems = computed(() => {
+  const byCode = new Map();
+  const codeKey = code => code.trim().toUpperCase();
+  const addRow = (req, decision) => {
+    const key = codeKey(req.material);
+    if (!byCode.has(key)) byCode.set(key, []);
+    byCode.get(key).push({ req, decision });
+  };
+
+  for (const req of filteredApprovals.value) addRow(req, decisions.value[req._id]);
+  for (const { req, decision } of submittedDecisions.value) {
+    if (selectedCompany.value === 'all' || selectedCompany.value === req.company) addRow(req, decision);
+  }
+
+  return analysisResult.value.map(item => {
+    const rows = byCode.get(codeKey(item.code)) || [];
+    rows.sort((a, b) => a.req.createdAt.localeCompare(b.req.createdAt) || a.req._id.localeCompare(b.req._id));
     return {
       item,
-      req,
+      rows,
       flatRows: buildFlatRowsForItem(item),
       totals: getItemTotals(item),
-      noteText: decision?.notes || '',
-      noteColor: decision?.noteColor || '#ffffff',
-      decisionText,
+      notes: rows.filter(({ decision }) => decision && (decision.notes || decision.noteColor !== '#ffffff')),
     };
-  })
-);
+  });
+});
 
 const PX_PER_PT = 96 / 72;
 function ptToPx(pt) { return pt * PX_PER_PT; }
@@ -462,7 +606,7 @@ function pxToPt(px) { return px / PX_PER_PT; }
 function waitForImagesAndFonts(root) {
   const imgs = Array.from(root.querySelectorAll('img'));
   const imgPromises = imgs.map((img) => {
-    if (img.complete && img.naturalWidth > 0) return Promise.resolve();
+    if (img.complete) return Promise.resolve();
     return new Promise((resolve) => {
       img.addEventListener('load', resolve, { once: true });
       img.addEventListener('error', resolve, { once: true });
@@ -472,258 +616,94 @@ function waitForImagesAndFonts(root) {
   return Promise.all([...imgPromises, fontsPromise]);
 }
 
-function buildItemLayout(itemWrap, containerTop) {
-  const table = itemWrap.querySelector('table.flat-table');
-  const thead = table.querySelector('thead');
-  const noteTop = itemWrap.querySelector('.note-top');
-  const noteBottom = itemWrap.querySelector('.note-bottom');
-  const bodyRows = Array.from(table.querySelectorAll('tbody tr'));
-
-  const rel = (el) => {
-    const r = el.getBoundingClientRect();
-    return { top: r.top - containerTop, bottom: r.bottom - containerTop };
-  };
-
-  const wrapRect = rel(itemWrap);
-  const theadRect = rel(thead);
-
-  const blocks = [];
-  if (noteTop) blocks.push({ type: 'note-top', ...rel(noteTop) });
-  blocks.push({ type: 'thead', ...theadRect });
-  bodyRows.forEach((tr) => blocks.push({ type: 'row', ...rel(tr) }));
-  if (noteBottom) blocks.push({ type: 'note-bottom', ...rel(noteBottom) });
-
-  return {
-    top: wrapRect.top,
-    bottom: wrapRect.bottom,
-    height: wrapRect.bottom - wrapRect.top,
-    theadRect,
-    theadHeight: theadRect.bottom - theadRect.top,
-    blocks,
-  };
-}
-
-function computePages(items, usableHeightPx) {
-  const pages = [];
-  let current = [];
-  let cursor = 0;
-  let lastBottom = null;
-
-  const flush = () => {
-    if (current.length) pages.push(current);
-    current = [];
-    cursor = 0;
-    lastBottom = null;
-  };
-
-  const pushSlice = (sy, sh, repeatHeaderRect) => {
-    if (lastBottom !== null) {
-      const gap = sy - lastBottom;
-      if (gap > 0) {
-        current.push({ sy: lastBottom, sh: gap, repeatHeaderRect: null });
-        cursor += gap;
-      }
-    }
-    const headerH = repeatHeaderRect ? (repeatHeaderRect.bottom - repeatHeaderRect.top) : 0;
-    current.push({ sy, sh, repeatHeaderRect });
-    cursor += headerH + sh;
-    lastBottom = sy + sh;
-  };
-
-  for (const item of items) {
-    const gapBefore = lastBottom !== null ? Math.max(0, item.top - lastBottom) : 0;
-
-    if (item.height <= usableHeightPx) {
-      if (cursor > 0 && (gapBefore + item.height) > usableHeightPx - cursor) flush();
-      pushSlice(item.top, item.height, null);
-      continue;
-    }
-
-    if (cursor > 0) flush();
-
-    const blocks = item.blocks;
-    let idx = 0;
-    let firstSlice = true;
-
-    while (idx < blocks.length) {
-      if (!firstSlice) flush();
-
-      const repeatHeaderRect = firstSlice ? null : item.theadRect;
-      const headerH = repeatHeaderRect ? item.theadHeight : 0;
-      const budget = usableHeightPx - headerH;
-
-      let sliceStart = blocks[idx].top;
-      let sliceEnd = sliceStart;
-      let used = 0;
-      let j = idx;
-
-      while (j < blocks.length) {
-        const bh = blocks[j].bottom - blocks[j].top;
-        if (used > 0 && used + bh > budget) break;
-        sliceEnd = blocks[j].bottom;
-        used += bh;
-        j++;
-      }
-
-      if (j === idx) {
-        sliceEnd = blocks[idx].bottom;
-        used = blocks[idx].bottom - blocks[idx].top;
-        j = idx + 1;
-      }
-
-      pushSlice(sliceStart, sliceEnd - sliceStart, repeatHeaderRect);
-      idx = j;
-      firstSlice = false;
-    }
-  }
-
-  flush();
-  return pages;
-}
-
-function swapParens(str) {
-  return str.replace(/[()]/g, (c) => (c === '(' ? ')' : '('));
-}
-
-function applyParenSwapFix(root) {
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  const originals = [];
-  let node;
-  while ((node = walker.nextNode())) {
-    if (node.nodeValue && /[()]/.test(node.nodeValue)) {
-      originals.push({ node, text: node.nodeValue });
-      // node.nodeValue = swapParens(node.nodeValue);
-    }
-  }
-  return function restore() {
-    originals.forEach(({ node, text }) => { node.nodeValue = text; });
-  };
-}
-
-function buildPdfFromPages(bigCanvas, pages, scale, contentWidthPx, contentWidthPt, marginPt, pageWidthPt, pageHeightPt, jpegQuality) {
-  const doc = new jsPDF({
-    unit: 'pt',
-    format: [pageWidthPt, pageHeightPt],
-    orientation: pageWidthPt > pageHeightPt ? 'landscape' : 'portrait',
-    compress: true,
-  });
-
-  pages.forEach((pageSlices, pageIndex) => {
-    if (pageIndex > 0) doc.addPage();
-
-    let totalLogicalH = 0;
-    pageSlices.forEach((s) => {
-      const headerH = s.repeatHeaderRect ? (s.repeatHeaderRect.bottom - s.repeatHeaderRect.top) : 0;
-      totalLogicalH += headerH + s.sh;
-    });
-
+function appendPdfPages(doc, canvas, pages, scale, width, margin, firstBatch, usableHeight) {
+  for (const [index, { top, bottom }] of pages.entries()) {
+    if (!firstBatch || index > 0) doc.addPage();
     const pageCanvas = document.createElement('canvas');
-    pageCanvas.width = Math.ceil(contentWidthPx * scale);
-    pageCanvas.height = Math.max(1, Math.ceil(totalLogicalH * scale));
+    const y = Math.floor(top * scale);
+    pageCanvas.width = canvas.width;
+    pageCanvas.height = Math.ceil(bottom * scale) - y;
     const ctx = pageCanvas.getContext('2d', { alpha: false });
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, pageCanvas.width, pageCanvas.height);
+    ctx.drawImage(canvas, 0, -y);
+    const imgData = pageCanvas.toDataURL('image/jpeg', 0.85);
+    pageCanvas.width = pageCanvas.height = 0;
+    if (imgData === 'data:,') throw new Error('تعذّر رسم صفحة التقرير');
 
-    let destY = 0;
-    pageSlices.forEach((s) => {
-      if (s.repeatHeaderRect) {
-        const hh = s.repeatHeaderRect.bottom - s.repeatHeaderRect.top;
-        ctx.drawImage(
-          bigCanvas,
-          0, Math.round(s.repeatHeaderRect.top * scale), pageCanvas.width, Math.round(hh * scale),
-          0, Math.round(destY * scale), pageCanvas.width, Math.round(hh * scale)
-        );
-        destY += hh;
-      }
-      ctx.drawImage(
-        bigCanvas,
-        0, Math.round(s.sy * scale), pageCanvas.width, Math.round(s.sh * scale),
-        0, Math.round(destY * scale), pageCanvas.width, Math.round(s.sh * scale)
-      );
-      destY += s.sh;
-    });
-
-    const imgData = pageCanvas.toDataURL('image/jpeg', jpegQuality);
-    const imgHeightPt = pxToPt(totalLogicalH);
-    doc.addImage(imgData, 'JPEG', marginPt, marginPt, contentWidthPt, imgHeightPt);
-  });
-
-  return doc;
+    // Keep an indivisible branch with its decision or totals, even if they add extra height.
+    const height = bottom - top;
+    const fit = Math.min(1, usableHeight / height);
+    const inset = pxToPt(width * (1 - fit)) / 2;
+    doc.addImage(imgData, 'JPEG', margin + inset, margin, pxToPt(width * fit), pxToPt(height * fit));
+  }
 }
 
 async function exportPdf() {
   const container = pdfReportRef.value;
+  if (exportingPdf.value || fetchingImages.value || !container?.children.length) return;
   pdfError.value = '';
-
-  if (!container || !container.children.length) {
-    pdfError.value = 'لا توجد مواد محلّلة للتصدير — شغّل التحليل أولاً.';
-    return;
-  }
-  if (exportingPdf.value) return;
-
   exportingPdf.value = true;
-
-  const MARGIN_PT = 36;
-  const PAGE_HEIGHT_PT = 841.89;
-  const MAX_CANVAS_DIM_PX = 14000;
-  const JPEG_QUALITY = 0.82;
-
-  let restoreParens = null;
+  pdfProgress.value = 'جارٍ تجهيز التقرير…';
+  const margin = 36;
+  const pageHeight = 841.89;
+  const usableHeight = ptToPx(pageHeight - 2 * margin);
+  const batch = container.cloneNode(false);
 
   try {
+    await nextTick();
     await waitForImagesAndFonts(container);
-    void container.offsetHeight;
-
-    const actualWidthPx = Math.max(container.scrollWidth, container.getBoundingClientRect().width);
-    const contentWidthPt = pxToPt(actualWidthPx);
-    const pageWidthPt = contentWidthPt + MARGIN_PT * 2;
-
-    const contentHeightPt = PAGE_HEIGHT_PT - MARGIN_PT * 2;
-    const usableHeightPx = ptToPx(contentHeightPt);
-
-    const containerTop = container.getBoundingClientRect().top;
-    const itemWraps = Array.from(container.querySelectorAll(':scope > .item-table-wrap'));
-    if (!itemWraps.length) {
-      throw new Error('لا توجد مواد محلّلة للتصدير');
-    }
-
-    const items = itemWraps.map((w) => buildItemLayout(w, containerTop));
-    const pages = computePages(items, usableHeightPx);
-
-    let scale = 2;
-    const projectedHeightPx = container.scrollHeight * scale;
-    const projectedWidthPx = actualWidthPx * scale;
-    if (projectedHeightPx > MAX_CANVAS_DIM_PX || projectedWidthPx > MAX_CANVAS_DIM_PX) {
-      const limitByHeight = MAX_CANVAS_DIM_PX / container.scrollHeight;
-      const limitByWidth = MAX_CANVAS_DIM_PX / actualWidthPx;
-      scale = Math.max(1, Math.floor(Math.min(limitByHeight, limitByWidth)));
-      console.warn(`تصدير PDF: تم تقليل الدقة إلى scale=${scale} بسبب حجم التقرير.`);
-    }
-
-    restoreParens = applyParenSwapFix(container);
-
-    const bigCanvas = await html2canvas(container, {
-      scale,
-      backgroundColor: '#ffffff',
-      useCORS: true,
-      logging: false,
+    const width = Math.ceil(Math.max(container.scrollWidth, container.getBoundingClientRect().width));
+    const pageWidth = pxToPt(width) + 2 * margin;
+    const doc = new jsPDF({
+      unit: 'pt', format: [pageWidth, pageHeight],
+      orientation: pageWidth > pageHeight ? 'landscape' : 'portrait',
+      compress: true,
     });
 
-    const pdf = buildPdfFromPages(
-      bigCanvas, pages, scale, actualWidthPx, contentWidthPt, MARGIN_PT, pageWidthPt, PAGE_HEIGHT_PT, JPEG_QUALITY
-    );
-    pdf.save('تقرير_المبيعات.pdf');
+    // Freeze the export contents so tab changes cannot mix two companies mid-export.
+    const items = Array.from(container.children).flatMap(el => splitMaterial(el, usableHeight));
+    batch.style.width = width + 'px';
+    container.after(batch);
+    let next = 0;
+    while (next < items.length) {
+      const firstBatch = next === 0;
+      let height = 0;
+      do {
+        const item = items[next];
+        items[next++] = null;
+        batch.append(item);
+        height = batch.scrollHeight;
+      } while (next < items.length && height + usableHeight <= 4000);
+
+      pdfProgress.value = `جارٍ التصدير… ${next} / ${items.length}`;
+      await nextTick();
+      await waitForImagesAndFonts(batch);
+      const pages = measurePages(batch, usableHeight);
+      const pixels = width * batch.scrollHeight;
+      const scale = Math.min(1.5, 8000 / Math.max(width, batch.scrollHeight), Math.sqrt(10000000 / pixels));
+      const canvas = await html2canvas(batch, {
+        scale, backgroundColor: '#ffffff', useCORS: true, logging: false,
+        // html2canvas otherwise clones the Excel textarea and all other tables for every batch.
+        ignoreElements: el => el === container || el.classList.contains('approvals-layout'),
+      });
+      try {
+        appendPdfPages(doc, canvas, pages, scale, width, margin, firstBatch, usableHeight);
+      } finally {
+        canvas.width = canvas.height = 0;
+        batch.replaceChildren();
+      }
+    }
+    doc.save('تقرير_المبيعات.pdf');
   } catch (err) {
     console.error('PDF export failed:', err);
     pdfError.value = 'حدث خطأ أثناء تصدير PDF: ' + err.message;
   } finally {
-    if (restoreParens) restoreParens();
+    batch.remove();
     exportingPdf.value = false;
   }
 }
 
 // ── صورة المادة ────────────────────────────────────
-const itemImages = ref({});
+const itemImages = ref(Object.create(null));
 const pendingImageCode = ref(null);
 const imageFileInputRef = ref(null);
 
@@ -745,8 +725,6 @@ function onImageFileChange(e) {
 }
 
 // ── جلب الصور تلقائياً ─────────────────────────────
-// const PHOTO_API_URL = import.meta.env.VITE_PHOTO_API_URL || 'http://127.0.0.1:4000/api/v1/material_photo';
-
 const fetchingImages = ref(false);
 const imagesMessage = ref('');
 
@@ -759,20 +737,16 @@ function blobToDataUrl(blob) {
   });
 }
 
-// async function fetchMaterialImage(code) {
-//   const res = await fetch(PHOTO_API_URL, {
-//     method: 'POST',
-//     headers: { 'Content-Type': 'application/json' },
-//     body: JSON.stringify({ code }),
-//   });
-//   if (!res.ok) throw new Error(`HTTP ${res.status}`);
-//   const blob = await res.blob();
-//   if (!blob.type.startsWith('image/')) throw new Error('الرد ليس صورة');
-//   return blobToDataUrl(blob);
-// }
+let imageController = null;
 
-async function fetchMaterialImage(code) {
-  const res = await apiClient.post('/material_photo', { code }, { responseType: 'blob' });
+function cancelImageFetch() {
+  imageController?.abort();
+  imageController = null;
+  fetchingImages.value = false;
+}
+
+async function fetchMaterialImage(code, signal) {
+  const res = await apiClient.post('/material_photo', { code }, { responseType: 'blob', signal });
   if (!res.data.type?.startsWith('image/')) throw new Error('الرد ليس صورة');
   return blobToDataUrl(res.data);
 }
@@ -788,21 +762,25 @@ async function fetchImages() {
     return;
   }
 
+  const controller = new AbortController();
+  imageController = controller;
+  const { signal } = controller;
   fetchingImages.value = true;
   imagesMessage.value = '';
   let ok = 0;
   const queue = [...codes];
 
   const worker = async () => {
-    while (queue.length) {
+    while (queue.length && !signal.aborted) {
       const code = queue.shift();
       try {
-        const dataUrl = await fetchMaterialImage(code);
-        if (!itemImages.value[code]) {
+        const dataUrl = await fetchMaterialImage(code, signal);
+        if (!signal.aborted && !itemImages.value[code]) {
           itemImages.value[code] = dataUrl;
           ok++;
         }
       } catch (err) {
+        if (signal.aborted) return;
         console.warn(`تعذّر جلب صورة ${code}:`, err.message);
       }
     }
@@ -810,6 +788,8 @@ async function fetchImages() {
 
   await Promise.all(Array.from({ length: Math.min(4, codes.length) }, worker));
 
+  if (signal.aborted) return;
+  imageController = null;
   fetchingImages.value = false;
   imagesMessage.value = `تم جلب ${ok} من ${codes.length} صورة`;
 }
@@ -832,9 +812,49 @@ function onNoteColorChange(e) {
 }
 
 // ── القرار ─────────────────────────────────────────
-function onDecisionChange(reqId) {
-  const d = decisions.value[reqId];
+function onDecisionChange(req, select) {
+  const d = decisions.value[req._id];
+  if (select.value === 'custom') {
+    // Keep the previous selection until the dialog is saved.
+    select.value = d.choice;
+    openCustomDecision(req);
+    return;
+  }
+  d.choice = select.value;
+  d.decision = decisionPresets[d.choice]?.status || '';
+  d.customText = '';
+  d.approved_price = null;
   d.showPricePopup = d.decision === 'modify';
+  d.error = '';
+}
+
+async function openCustomDecision(req) {
+  const d = decisions.value[req._id];
+  const editing = d.choice === 'custom';
+  customDraft.value = {
+    id: req._id,
+    material: req.material,
+    text: d.customText,
+    status: editing ? d.decision : '',
+    price: editing ? d.approved_price : null,
+  };
+  await nextTick();
+  customDialog.value.showModal();
+}
+
+function saveCustomDecision() {
+  const { id, text, status, price } = customDraft.value;
+  if (!text.trim() || !customStatuses[status]) return;
+  if (status === 'modify' && (!Number.isFinite(price) || price < 0)) return;
+  Object.assign(decisions.value[id], {
+    choice: 'custom',
+    customText: text.trim(),
+    decision: status,
+    approved_price: status === 'modify' ? price : null,
+    showPricePopup: false,
+    error: '',
+  });
+  customDialog.value.close();
 }
 
 async function submitDecision(req) {
@@ -851,11 +871,30 @@ async function submitDecision(req) {
   d.error = '';
 
   try {
+    const submittedDecision = { ...d };
     const payload = { decision: d.decision, notes: d.notes || undefined };
     if (d.decision === 'modify') payload.approved_price = d.approved_price;
 
-    await apiClient.patch(`/approvals/${req._id}`, payload);
+    const { data: saved } = await apiClient.patch(`/approvals/${req._id}`, payload);
 
+    // Keep later requests for the same material up to date without losing edits.
+    if (saved.status === 'Approved' || saved.status === 'Approved with Modification') {
+      for (const row of approvals.value) {
+        if (row.company !== saved.company || row.material !== saved.material) continue;
+        if (row.createdAt < saved.createdAt || (row.createdAt === saved.createdAt && row._id <= saved._id)) continue;
+        const last = row.lastChange;
+        if (last && (last.createdAt > saved.createdAt || (last.createdAt === saved.createdAt && last._id >= saved._id))) continue;
+        row.lastChange = {
+          _id: saved._id,
+          createdAt: saved.createdAt,
+          current_price: saved.current_price,
+          approved_price: saved.approved_price,
+        };
+      }
+    }
+
+    // Keep the report independent of the pending list and its draft cleanup.
+    submittedDecisions.value.push({ req, decision: submittedDecision });
     approvals.value = approvals.value.filter((r) => r._id !== req._id);
     delete decisions.value[req._id];
   } catch (err) {
@@ -868,18 +907,8 @@ async function submitDecision(req) {
 onMounted(async () => {
   try {
     const response = await apiClient.get('/approvals');
+    await restoreDrafts(response.data);
     approvals.value = response.data;
-    for (const req of approvals.value) {
-      decisions.value[req._id] = {
-        decision: 'approve',
-        approved_price: null,
-        notes: '',
-        noteColor: '#ffffff',
-        showPricePopup: false,
-        submitting: false,
-        error: '',
-      };
-    }
   } catch (err) {
     error.value = err.response?.data?.error || 'فشل تحميل الطلبات';
   } finally {
@@ -920,7 +949,46 @@ onMounted(async () => {
   box-sizing: border-box;
 }
 
+.approvals-layout {
+  display: flex;
+  flex-direction: row-reverse;
+  align-items: flex-start;
+  gap: 20px;
+  max-width: 1660px;
+  margin-inline: auto;
+}
+
+.page-container .reopen-duplicates {
+  position: fixed;
+  top: 40%;
+  left: 0;
+  z-index: 3;
+  writing-mode: vertical-rl;
+  padding: 12px 4px;
+  color: var(--primary);
+  background: white;
+  border-radius: 0 8px 8px 0;
+  box-shadow: 0 2px 8px rgb(15 23 42 / 10%);
+}
+
+.requests-table tr.duplicate-highlight > td {
+  background: #fef3c7;
+  box-shadow: inset 0 2px #fbbf24, inset 0 -2px #fbbf24;
+}
+
+@media (max-width: 900px) {
+  .approvals-layout { display: block; }
+  .page-container .reopen-duplicates {
+    position: static;
+    writing-mode: horizontal-tb;
+    margin-top: 16px;
+    padding: 8px 12px;
+    border-radius: 8px;
+  }
+}
+
 .page-content {
+  min-width: 0;
   width: min(1380px, 100%);
   margin-inline: auto;
 }
@@ -957,6 +1025,20 @@ onMounted(async () => {
 
 .section:last-child .section-header {
   border-bottom: none;
+}
+
+.draft-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.draft-actions .delete-draft {
+  color: var(--danger);
+  border-color: #fecaca;
 }
 
 /* Company tabs */
@@ -1260,6 +1342,86 @@ onMounted(async () => {
 .requested-price {
   color: var(--primary);
   font-weight: 700;
+}
+
+.request-reason {
+  min-width: 12rem;
+  max-width: 24rem;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+
+.last-change {
+  white-space: nowrap;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.6;
+}
+
+.last-change strong {
+  display: block;
+}
+
+.custom-dialog {
+  width: min(440px, 92vw);
+  box-sizing: border-box;
+  padding: 24px;
+  border: none;
+  border-radius: 16px;
+  color: var(--text);
+  box-shadow: 0 16px 48px #0f172a30;
+}
+
+.custom-dialog::backdrop {
+  background: #0f172a66;
+}
+
+.custom-dialog form,
+.custom-dialog label {
+  display: grid;
+  gap: 16px;
+}
+
+.custom-dialog h2 {
+  margin: 0;
+  font-size: 18px;
+  overflow-wrap: anywhere;
+}
+
+.custom-dialog label {
+  gap: 6px;
+  font-size: 14px;
+}
+
+.custom-dialog :is(textarea, select, input) {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 10px;
+  font: inherit;
+  color: inherit;
+  background: white;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  outline-color: var(--primary);
+  resize: vertical;
+}
+
+.custom-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.custom-summary {
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.report-decision {
+  max-width: 28rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 /* Decision cell */
@@ -1566,8 +1728,17 @@ onMounted(async () => {
   text-align: center;
 }
 
-.decision-row .note-text:empty:before {
-  content: attr(data-placeholder);
+.decision-row textarea.note-text {
+  min-width: 0;
+  font: inherit;
+  color: inherit;
+  border: none;
+  background: transparent;
+  field-sizing: content;
+  resize: vertical;
+}
+
+.decision-row .note-text::placeholder {
   color: var(--text-secondary);
 }
 
@@ -1649,8 +1820,6 @@ onMounted(async () => {
 .pdf-report-hidden .img-placeholder {
   width: 250px;
   height: 250px;
-  min-width: 250px;
-  min-height: 250px;
   border: 2px dashed #d1d5db;
   border-radius: 8px;
   display: flex;
@@ -1664,8 +1833,6 @@ onMounted(async () => {
 .pdf-report-hidden .item-img {
   width: 250px;
   height: 250px;
-  min-width: 250px;
-  min-height: 250px;
   object-fit: contain;
   border-radius: 8px;
   display: block;
@@ -1708,7 +1875,33 @@ onMounted(async () => {
 }
 
 .report-info-table {
+  width: 100%;
+  border-collapse: collapse;
   margin-bottom: 8px;
+  font-size: 14px;
+  text-align: center;
+}
+
+.report-info-table th {
+  color: var(--ledger-dark);
+  background: #eaf0fa;
+  padding: 8px 12px;
+}
+
+.report-info-table td {
+  border-bottom: 1px solid var(--line);
+  padding: 10px 12px;
+}
+
+.report-info-table .report-decision {
+  width: 35%;
+  font-weight: 600;
+  color: var(--ledger-dark);
+}
+
+.pdf-report-hidden .note-text {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
 }
 
 /* Responsive */
